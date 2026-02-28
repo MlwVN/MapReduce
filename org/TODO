@@ -3,5 +3,6 @@ Input processing should be with jobs instead, using a splitter job for scalabili
 Multiple User handling must be added.
 Users Service to upload jobs into DB for manager to see.
 Load balancer for multiple User Services.
-Auth gives a token to user and when the user tries to upload a job to the DB, gets redirected to Authenticator, if token valid then job is ok.
-Manager Service are not concerned for a user's token. A job gets uploaded only if authenticated.
+Auth gives a token to user and when the user tries to upload a job to the DB, gets redirected to Authenticator, if token valid then job is ok, no redirection.
+Manager Service are not concerned for a user's token. A job gets uploaded only if authenticated. Jobs are linked to Users, with UserID. 
+JobsDB gives data to splitters, they then split the data and store in the MinIo SFS and then the data becomes input to the mappers.
