@@ -1,2 +1,7 @@
 JobsDB before manager service instead.
 Input processing should be with jobs instead, using a splitter job for scalability.
+Multiple User handling must be added.
+Users Service to upload jobs into DB for manager to see.
+Load balancer for multiple User Services.
+Auth gives a token to user and when the user tries to upload a job to the DB, gets redirected to Authenticator, if token valid then job is ok.
+Manager Service are not concerned for a user's token. A job gets uploaded only if authenticated.
