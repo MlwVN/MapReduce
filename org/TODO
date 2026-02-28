@@ -1,0 +1,2 @@
+JobsDB before manager service instead.
+Input processing should be with jobs instead, using a splitter job for scalability.
