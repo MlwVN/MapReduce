@@ -1,0 +1,96 @@
+# Template the Manager Service renders (one per MapReduce submission) and
+# POSTs to the Kubernetes API. `${...}` placeholders are substituted by the
+# Manager — use envsubst, Jinja, or kubernetes client field-by-field, whatever
+# fits your stack.
+#
+# Apply the ServiceAccount + Role + RoleBinding ONCE per namespace. The Job
+# section is what gets created fresh for each MapReduce submission.
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mr-master
+  namespace: ${NAMESPACE}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mr-master
+  namespace: ${NAMESPACE}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs", "jobs/status"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mr-master
+  namespace: ${NAMESPACE}
+subjects:
+  - kind: ServiceAccount
+    name: mr-master
+    namespace: ${NAMESPACE}
+roleRef:
+  kind: Role
+  name: mr-master
+  apiGroup: rbac.authorization.k8s.io
+---
+# Per-job Master. NAME MUST be deterministic from JOB_ID so the Manager's
+# "create K8s Job" step is idempotent — a retried manager request finds the
+# existing Master via the 409 Conflict path in master/main.py.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: master-${JOB_ID}
+  namespace: ${NAMESPACE}
+  labels:
+    mr-job-id: "${JOB_ID}"
+    mr-role: master
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        mr-job-id: "${JOB_ID}"
+        mr-role: master
+    spec:
+      serviceAccountName: mr-master
+      restartPolicy: OnFailure
+      containers:
+        - name: master
+          image: ${WORKER_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "master.main"]
+          envFrom:
+            - secretRef:
+                name: sfs-credentials   # SFS_ENDPOINT, SFS_ACCESS_KEY, SFS_SECRET_KEY
+          env:
+            - { name: JOB_ID,              value: "${JOB_ID}" }
+            - { name: NAMESPACE,           value: "${NAMESPACE}" }
+            - { name: WORKER_IMAGE,        value: "${WORKER_IMAGE}" }
+            - { name: NUM_MAPPERS,         value: "${NUM_MAPPERS}" }
+            - { name: NUM_REDUCERS,        value: "${NUM_REDUCERS}" }
+            - { name: INPUT_BUCKET,        value: "${INPUT_BUCKET}" }
+            - { name: INPUT_PATH,          value: "${INPUT_PATH}" }
+            - { name: MAPPER_BUCKET,       value: "${MAPPER_BUCKET}" }
+            - { name: MAPPER_PATH,         value: "${MAPPER_PATH}" }
+            - { name: REDUCER_BUCKET,      value: "${REDUCER_BUCKET}" }
+            - { name: REDUCER_PATH,        value: "${REDUCER_PATH}" }
+            - { name: INTERMEDIATE_BUCKET, value: "${INTERMEDIATE_BUCKET}" }
+            - { name: OUTPUT_BUCKET,       value: "${OUTPUT_BUCKET}" }
+            - { name: OUTPUT_PATH,         value: "${OUTPUT_PATH}" }
+            - { name: MANAGER_URL,         value: "${MANAGER_URL}" }
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits:   { cpu: "500m", memory: "512Mi" }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]

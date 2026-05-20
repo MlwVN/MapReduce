@@ -1,4 +1,0 @@
-typer[all]==0.24.1
-setuptools==82.0.0
-platformdirs==4.9.2
-requests==2.32.5

@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth
+  namespace: mapreduce
+  labels: { app: auth, mr-component: auth }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: auth }
+  template:
+    metadata:
+      labels: { app: auth, mr-component: auth }
+    spec:
+      # Auth doesn't need the K8s API. Turn off token automount so a
+      # compromised pod can't enumerate cluster resources.
+      automountServiceAccountToken: false
+      containers:
+        - name: auth
+          image: mr-auth:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          env:
+            - name: AUTH_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: postgres-credentials, key: AUTH_DATABASE_URL } }
+          envFrom:
+            - secretRef: { name: auth-jwt }
+          resources:
+            requests: { cpu: "50m",  memory: "128Mi" }
+            limits:   { cpu: "500m", memory: "512Mi" }
+          readinessProbe:
+            httpGet: { path: /docs, port: 8000 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth
+  namespace: mapreduce
+spec:
+  selector: { app: auth }
+  ports:
+    - port: 8000
+      targetPort: 8000

@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: manager
+  namespace: mapreduce
+  labels: { app: manager, mr-component: manager }
+spec:
+  # Single replica for simplicity. If you scale this up you need to make
+  # the /manager/jobs POST idempotent under concurrent retries of the same
+  # client request (it's already idempotent against K8s Job creation via
+  # the 409 Conflict path, but two racing replicas could still insert two
+  # jobs rows for the same logical submission). Add a client-supplied
+  # idempotency-key header before scaling out.
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: manager }
+  template:
+    metadata:
+      labels: { app: manager, mr-component: manager }
+    spec:
+      serviceAccountName: mr-manager
+      containers:
+        - name: manager
+          image: mr-manager:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          env:
+            - name: MANAGER_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: postgres-credentials, key: MANAGER_DATABASE_URL } }
+            - name: MR_NAMESPACE
+              value: mapreduce
+            - name: MR_WORKER_IMAGE
+              value: mr-worker:dev
+            - name: MR_MANAGER_URL
+              value: http://manager.mapreduce.svc.cluster.local:8000
+          envFrom:
+            - secretRef: { name: sfs-credentials }
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits:   { cpu: "1000m", memory: "1Gi" }
+          readinessProbe:
+            httpGet: { path: /docs, port: 8000 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: manager
+  namespace: mapreduce
+spec:
+  selector: { app: manager }
+  ports:
+    - port: 8000
+      targetPort: 8000

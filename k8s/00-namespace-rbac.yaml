@@ -1,0 +1,85 @@
+# Dedicated namespace for the whole platform.
+#
+# Everything lives here: the three FastAPI services, PostgreSQL, MinIO, and
+# the K8s Jobs the Master spawns. Keeping it in one namespace makes the
+# NetworkPolicy rules and ServiceAccount RBAC much simpler than splitting
+# control-plane services from worker jobs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mapreduce
+  labels:
+    name: mapreduce
+---
+# ServiceAccount for the Manager Service.
+# Needs permission to create Jobs (to launch Master pods).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mr-manager
+  namespace: mapreduce
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mr-manager
+  namespace: mapreduce
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs", "jobs/status"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mr-manager
+  namespace: mapreduce
+subjects:
+  - kind: ServiceAccount
+    name: mr-manager
+    namespace: mapreduce
+roleRef:
+  kind: Role
+  name: mr-manager
+  apiGroup: rbac.authorization.k8s.io
+---
+# ServiceAccount for the Master Job (spawned per MapReduce submission).
+# Needs the same Job-creation permissions as the Manager because it creates
+# the mapper/grouper/reducer child Jobs. Worker pods (mappers, grouper,
+# reducers) do NOT use this SA — they run with automountServiceAccountToken
+# disabled so they can't reach the K8s API at all.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mr-master
+  namespace: mapreduce
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mr-master
+  namespace: mapreduce
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs", "jobs/status"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mr-master
+  namespace: mapreduce
+subjects:
+  - kind: ServiceAccount
+    name: mr-master
+    namespace: mapreduce
+roleRef:
+  kind: Role
+  name: mr-master
+  apiGroup: rbac.authorization.k8s.io
