@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: user
+  namespace: mapreduce
+  labels: { app: user, mr-component: user }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: user }
+  template:
+    metadata:
+      labels: { app: user, mr-component: user }
+    spec:
+      # Public-facing service — MUST NOT talk to the K8s API.
+      automountServiceAccountToken: false
+      containers:
+        - name: user
+          image: mr-user:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          env:
+            - name: AUTH_SERVICE_URL
+              value: http://auth.mapreduce.svc.cluster.local:8000
+            - name: MANAGER_SERVICE_URL
+              value: http://manager.mapreduce.svc.cluster.local:8000
+          envFrom:
+            # User Service needs the same JWT secret as Auth so it can
+            # decode tokens locally without round-tripping to Auth on
+            # every request.
+            - secretRef: { name: auth-jwt }
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits:   { cpu: "1000m", memory: "1Gi" }
+          readinessProbe:
+            httpGet: { path: /docs, port: 8000 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: user
+  namespace: mapreduce
+spec:
+  # ClusterIP; put an Ingress / LoadBalancer in front of this for real
+  # external access. See the Ingress stub at the bottom of this file.
+  selector: { app: user }
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+# Ingress stub — only kicks in if you have an ingress controller installed
+# (nginx-ingress, Traefik, etc.). Skip this resource on a plain kind cluster
+# and port-forward instead.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: user
+  namespace: mapreduce
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"  # no limit; uploads are presigned
+spec:
+  rules:
+    - host: mr.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: user
+                port:
+                  number: 8000

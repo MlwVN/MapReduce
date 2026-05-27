@@ -1,0 +1,99 @@
+# Local-dev stack for the MapReduce services.
+#
+# What you can test with this: login, upload, submit. What you CANNOT test
+# with this: actual K8s Job execution (the Manager needs a real Kubernetes
+# API to create Jobs against). For the full loop including workers, use
+# kind + the manifests under k8s/.
+#
+# Usage:
+#   docker compose up --build
+#   export MR_API_URL=http://localhost:8080
+#   python -m cli.mr_cli login
+#
+# The Manager is intentionally started with no K8s credentials here —
+# /manager/jobs will fail with "failed to launch master job", which is
+# expected in the compose-only flow. Everything up to (but not including)
+# job submission works end-to-end.
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: mr
+      POSTGRES_PASSWORD: mr
+      POSTGRES_MULTIPLE_DATABASES: manager,auth
+    ports: ["5432:5432"]
+    volumes:
+      - ./scripts/init-multiple-dbs.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mr"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  auth:
+    build:
+      context: .
+      dockerfile: services/auth/Dockerfile
+    image: mr-auth:dev
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      AUTH_DATABASE_URL: postgresql+psycopg2://mr:mr@postgres:5432/auth
+      AUTH_JWT_SECRET: dev-secret-do-not-use-in-prod
+      AUTH_JWT_ALG: HS256
+      AUTH_JWT_EXPIRE_MINUTES: "60"
+    ports: ["8001:8000"]
+
+  manager:
+    build:
+      context: .
+      dockerfile: services/manager/Dockerfile
+    image: mr-manager:dev
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio:    { condition: service_healthy }
+    environment:
+      MANAGER_DATABASE_URL: postgresql+psycopg2://mr:mr@postgres:5432/manager
+      SFS_ENDPOINT: minio:9000
+      SFS_ACCESS_KEY: minioadmin
+      SFS_SECRET_KEY: minioadmin
+      SFS_SECURE: "false"
+      # These two are only used when /manager/jobs is called, which will
+      # fail in compose without a real K8s cluster. Set them anyway so
+      # FastAPI doesn't crash on startup if something eagerly reads env.
+      MR_NAMESPACE: default
+      MR_WORKER_IMAGE: mr-worker:dev
+      MR_MANAGER_URL: http://manager:8000
+    ports: ["8002:8000"]
+
+  user:
+    build:
+      context: .
+      dockerfile: services/user/Dockerfile
+    image: mr-user:dev
+    depends_on:
+      - auth
+      - manager
+    environment:
+      AUTH_SERVICE_URL: http://auth:8000
+      MANAGER_SERVICE_URL: http://manager:8000
+      AUTH_JWT_SECRET: dev-secret-do-not-use-in-prod
+      AUTH_JWT_ALG: HS256
+      AUTH_JWT_EXPIRE_MINUTES: "60"
+    ports: ["8080:8000"]

@@ -1,0 +1,206 @@
+# NetworkPolicies for the mapreduce namespace.
+#
+# The key goal: worker pods (mappers, grouper, reducers) execute arbitrary
+# user-submitted Python. They MUST NOT be able to reach:
+#   - the public internet (data exfiltration)
+#   - other pods in the cluster except MinIO + Manager + DNS
+#   - the Kubernetes API (token automount is already off, but belt+braces)
+#
+# Everything in this file requires a CNI plugin that enforces
+# NetworkPolicy. kind with the default CNI does not — install Calico or
+# Cilium before applying. On managed clusters (GKE, EKS, AKS) enable the
+# network policy option at cluster creation.
+
+# ------------------------------------------------------------- default deny
+# Baseline: in this namespace, no pod can reach anything by default. Every
+# subsequent policy re-opens specific paths.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: mapreduce
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+# ------------------------------------------------------- workers lockdown
+# Applies to every pod labelled `mr-role in (mapper, grouper, reducer)` —
+# the master pod is NOT caught by this selector because it legitimately
+# needs to call the K8s API. The k8s_jobs.py builder sets these labels.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workers-egress
+  namespace: mapreduce
+spec:
+  podSelector:
+    matchExpressions:
+      - key: mr-role
+        operator: In
+        values: ["mapper", "grouper", "reducer"]
+  policyTypes: ["Egress"]
+  egress:
+    # DNS — otherwise the pod can't resolve service names.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # MinIO — workers read inputs and write outputs.
+    - to:
+        - podSelector:
+            matchLabels: { app: minio }
+      ports:
+        - { protocol: TCP, port: 9000 }
+    # Manager — only the master needs this, but allowing it for all
+    # workers keeps the policy simple. If you tighten this further, add a
+    # separate policy for `mr-role: master`.
+    - to:
+        - podSelector:
+            matchLabels: { app: manager }
+      ports:
+        - { protocol: TCP, port: 8000 }
+---
+# ------------------------------------------------------- master egress
+# The master job needs to talk to the K8s API (to create child jobs) and
+# to the Manager (to post checkpoints). The K8s API lives outside the
+# cluster network in most setups, so we allow all egress to CIDR 0.0.0.0/0
+# port 443 for the control plane. Tighten this if your cluster exposes the
+# API on a known CIDR.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: master-egress
+  namespace: mapreduce
+spec:
+  podSelector:
+    matchLabels: { mr-role: master }
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - podSelector:
+            matchLabels: { app: minio }
+      ports:
+        - { protocol: TCP, port: 9000 }
+    - to:
+        - podSelector:
+            matchLabels: { app: manager }
+      ports:
+        - { protocol: TCP, port: 8000 }
+    # K8s API server — usually reachable via a cluster-external IP on 443.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 6443 }
+---
+# ------------------------------------------------------- service meshes
+# Allow the FastAPI services to talk to each other and to Postgres/MinIO.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: services-allow
+  namespace: mapreduce
+spec:
+  podSelector:
+    matchExpressions:
+      - key: mr-component
+        operator: In
+        values: ["user", "manager", "auth"]
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector: {}   # anything in this namespace
+      ports:
+        - { protocol: TCP, port: 8000 }
+    # If you install an Ingress controller, also allow its namespace here.
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # Postgres
+    - to:
+        - podSelector:
+            matchLabels: { app: postgres }
+      ports:
+        - { protocol: TCP, port: 5432 }
+    # MinIO
+    - to:
+        - podSelector:
+            matchLabels: { app: minio }
+      ports:
+        - { protocol: TCP, port: 9000 }
+    # Other services in the mesh
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: mr-component
+                operator: In
+                values: ["user", "manager", "auth"]
+      ports:
+        - { protocol: TCP, port: 8000 }
+    # Manager also needs the K8s API.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 6443 }
+---
+# ------------------------------------------------------- data services
+# Postgres and MinIO accept traffic from the services mesh and from the
+# master/worker jobs, nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-ingress
+  namespace: mapreduce
+spec:
+  podSelector:
+    matchLabels: { app: postgres }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: mr-component
+                operator: In
+                values: ["manager", "auth"]
+      ports:
+        - { protocol: TCP, port: 5432 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: minio-ingress
+  namespace: mapreduce
+spec:
+  podSelector:
+    matchLabels: { app: minio }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: {}    # everyone in the namespace — simpler, still sealed from outside
+      ports:
+        - { protocol: TCP, port: 9000 }
+        - { protocol: TCP, port: 9001 }

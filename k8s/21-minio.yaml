@@ -1,0 +1,54 @@
+# Single-node MinIO for the Storage File System.
+#
+# Dev-only. Production should use MinIO Operator with a distributed setup,
+# or a cloud-native S3-compatible store (S3/GCS/Azure Blob). The service
+# account keys are sourced from `sfs-credentials` — change both the Secret
+# and the env here together.
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+  namespace: mapreduce
+  labels: { app: minio }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: minio }
+  template:
+    metadata:
+      labels: { app: minio }
+    spec:
+      containers:
+        - name: minio
+          image: minio/minio:latest
+          args: ["server", "/data", "--console-address", ":9001"]
+          ports:
+            - { containerPort: 9000, name: s3 }
+            - { containerPort: 9001, name: console }
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom: { secretKeyRef: { name: sfs-credentials, key: SFS_ACCESS_KEY } }
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: sfs-credentials, key: SFS_SECRET_KEY } }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+          readinessProbe:
+            httpGet: { path: /minio/health/ready, port: 9000 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: data
+          emptyDir: {}   # ← replace with a PVC for production
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+  namespace: mapreduce
+spec:
+  selector: { app: minio }
+  ports:
+    - { name: s3,      port: 9000, targetPort: 9000 }
+    - { name: console, port: 9001, targetPort: 9001 }

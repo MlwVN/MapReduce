@@ -1,0 +1,20 @@
+# Worker jobs (master, mappers, grouper, reducers)
+kubernetes>=28.1.0
+minio>=7.2.0
+requests>=2.31.0
+
+# FastAPI services (manager, auth, user)
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+pydantic>=2.5.0
+sqlalchemy>=2.0.0
+psycopg2-binary>=2.9.0
+
+# Auth
+python-jose[cryptography]>=3.3.0
+passlib[bcrypt]>=1.7.4
+
+# CLI
+typer>=0.12.0
+
+bcrypt==3.2.2

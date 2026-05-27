@@ -1,0 +1,70 @@
+# Single-node PostgreSQL for the Manager and Auth services.
+#
+# This is a DEV-GRADE setup. For production:
+#   - use a managed Postgres (RDS / Cloud SQL / Crunchy Postgres Operator)
+#   - at minimum use a StatefulSet with a real PVC, not emptyDir
+#   - run `initdb` with separate `manager` and `auth` databases rather than
+#     relying on the init script below
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  namespace: mapreduce
+data:
+  init.sql: |
+    CREATE DATABASE mr; -- This is the name your app is looking for!
+    CREATE DATABASE auth; -- Adding this makes sure Auth has a home too!
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: mapreduce
+  labels: { app: postgres }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: postgres }
+  template:
+    metadata:
+      labels: { app: postgres }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              valueFrom: { secretKeyRef: { name: postgres-credentials, key: POSTGRES_USER } }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: postgres-credentials, key: POSTGRES_PASSWORD } }
+            - name: POSTGRES_DB
+              value: mr  # Ensure this matches the DATABASE created above
+          volumeMounts:
+            - { name: data,    mountPath: /var/lib/postgresql/data }
+            - { name: initdir, mountPath: /docker-entrypoint-initdb.d }
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"] # Using superuser is safest for health checks
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: initdir
+          configMap:
+            name: postgres-init
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: mapreduce
+spec:
+  selector: { app: postgres }
+  ports:
+    - port: 5432
+      targetPort: 5432
